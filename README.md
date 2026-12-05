@@ -214,16 +214,17 @@ Em **Configurações → Whisper**, o modelo e a precisão valem para ditado e r
 As opções são multilíngues, adequadas para português. As recomendações seguem as referências do
 [Whisper](https://github.com/openai/whisper#available-models-and-languages) e do
 [faster-whisper](https://github.com/SYSTRAN/faster-whisper#usage). O primeiro uso de um modelo pode
-exigir download. A troca no ditado acontece em segundo plano, mantendo o modelo anterior até o
-novo ficar pronto. Reuniões em andamento mantêm o modelo atual até o backend ficar ocioso.
+exigir download. O ditado começa a capturar áudio ao pressionar o atalho e aquece o Whisper em um
+processo separado enquanto você fala. Após cinco minutos sem gravação, transcrição ou colagem
+de ditado, esse processo é encerrado e libera sua RAM e VRAM. A primeira colagem após a pausa pode
+levar alguns segundos a mais. Se você mudar o modelo enquanto ele está carregado, o anterior
+continua disponível até o novo ficar pronto. Reuniões em andamento mantêm o modelo atual até o backend ficar ocioso.
 
 Em **Configurações → Reuniões → Liberar memória dos modelos de reunião**, escolha o prazo de
 inatividade (padrão: 2 minutos) ou mantenha os modelos carregados. A manutenção verifica a cada
-5 segundos, sem descarregar durante gravação ou processamento. O Whisper das reuniões e o
-separador de vozes são descarregados e os caches não utilizados são liberados; o Whisper do
-ditado continua pronto. A próxima gravação começa imediatamente, enquanto o transcritor é
-recarregado em segundo plano. A separação de vozes recarrega seu modelo ao finalizar. Bibliotecas,
-contextos CUDA e o modelo de ditado continuam usando memória mesmo com as reuniões ociosas.
+5 segundos, sem descarregar durante gravação ou processamento. A liberação dos modelos de reunião é
+independente do prazo do ditado. A próxima reunião começa a gravar imediatamente e recarrega
+o transcritor em segundo plano. A separação de vozes recarrega seu modelo ao finalizar.
 
 ## Termos em inglês
 

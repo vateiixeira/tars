@@ -236,7 +236,7 @@ describe("SettingsView", () => {
     await select.setValue("0");
     await flushPromises();
     expect(client.putSettings).toHaveBeenLastCalledWith({ meeting_model_idle_sec: 0 });
-    expect(w.text()).toContain("O ditado continua pronto");
+    expect(w.text()).toContain("O prazo do ditado é independente");
   });
 
   it("edits the computer audio shortcut separately from the microphone", async () => {

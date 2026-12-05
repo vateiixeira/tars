@@ -37,8 +37,8 @@ async function save(key: "model" | "compute_type", event: Event): Promise<void> 
         </select>
       </SettingField>
     </div>
-    <p class="s-note">O ditado troca de modelo em segundo plano. As reuniões em andamento continuam com o modelo atual; a troca acontece quando ficam ociosas.</p>
-    <p class="s-note">Na primeira escolha de um modelo, o serviço pode precisar baixá-lo. O modelo anterior continua atendendo o ditado até o novo estar pronto.</p>
+    <p class="s-note">Após cinco minutos sem ditar, o TARS libera a memória do modelo de ditado. O atalho começa a gravar na hora e o modelo recarrega enquanto você fala. A primeira colagem pode levar alguns segundos a mais.</p>
+    <p class="s-note">O primeiro uso de um modelo pode exigir download. Ao trocar um modelo de ditado já carregado, você pode continuar usando o anterior até o novo ficar pronto. Reuniões em andamento mantêm o modelo atual.</p>
     <p class="s-note">Para liberar a memória das reuniões quando não estiverem em uso, ajuste o prazo na seção Reuniões.</p>
   </section>
 </template>

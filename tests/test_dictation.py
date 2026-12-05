@@ -106,6 +106,13 @@ class FakeTranscriber:
         self.opts = opts or TranscriberOptions()
         self.vocab = vocab or SimpleNamespace()
         self.calls = 0
+        self.running = True
+
+    def prepare(self):
+        self.running = True
+
+    def close(self):
+        self.running = False
 
     def transcribe_text(self, audio):
         self.calls += 1
@@ -710,6 +717,67 @@ def test_invalid_key_in_environment_keeps_previous_combo(tmp_path, monkeypatch):
 
     monkeypatch.setenv("DITADO_KEY", "ctrl+banana")
     run(tmp_path, scenario)
+
+
+def test_idle_release_waits_for_recording_and_paste_then_wakes_on_shortcut(tmp_path):
+    async def scenario(h):
+        model, service = h.transcriber, h.service
+        prepared, warm, pasting, pasted = (threading.Event() for _ in range(4))
+
+        def prepare():
+            model.running = True
+            prepared.set()
+            assert warm.wait(5)
+
+        def paste(*args):
+            pasting.set()
+            assert pasted.wait(5)
+
+        model.prepare, service._paste = prepare, paste
+        service._last_activity -= dictation.DICTATION_MODEL_IDLE_SEC + 1
+        service._release_idle_model()
+        assert not model.running
+        h.press(LC)
+        h.press(LW)
+        try:
+            assert service.recorder is not None
+            assert await asyncio.to_thread(prepared.wait, 2)
+            service._release_idle_model()
+            assert model.running
+            service.recorder.stop = lambda: np.zeros(16000, np.float32)
+            h.release(LW)
+            h.release(LC)
+            warm.set()
+            assert await asyncio.to_thread(pasting.wait, 2)
+            service._release_idle_model()
+            assert model.running
+        finally:
+            warm.set()
+            pasted.set()
+        assert await asyncio.to_thread(service.busy.wait_idle, 2)
+        service._release_idle_model()
+        assert model.running  # o prazo conta da última colagem
+        service._last_activity -= dictation.DICTATION_MODEL_IDLE_SEC + 1
+        service._release_idle_model()
+        assert not model.running and model.calls == 1
+
+    run(tmp_path, scenario)
+
+
+def test_settings_while_idle_leave_new_model_asleep(tmp_path):
+    def factory(opts, vocab):
+        model = FakeTranscriber(opts=opts, vocab=vocab)
+        model.running = False
+        return model
+
+    async def scenario(h):
+        h.service.transcriber.close()
+        h.settings.update({"model": "medium"})
+        h.service.apply_settings()
+        assert h.service.transcriber.opts.model == "medium"
+        assert not h.service.transcriber.running
+
+    run(tmp_path, scenario, transcriber_factory=factory)
 
 
 def test_transcriber_reload_swaps_only_when_ready(tmp_path):

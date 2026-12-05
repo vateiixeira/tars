@@ -34,6 +34,8 @@ import threading
 import uvicorn
 
 from whisper_ditado import api, dictation, paths
+from whisper_ditado.child_process import terminate_children
+from whisper_ditado.dictation_process import DictationProcess
 from whisper_ditado.issues.jobs import PostMeetingJobs
 from whisper_ditado.issues.client import IssueClient, OptionsCache
 from whisper_ditado.claude_cli import ClaudeCli, sync_summary_cli
@@ -42,7 +44,7 @@ from whisper_ditado.events import EventBus
 from whisper_ditado.dictation_samples import DictationSamples
 from whisper_ditado.meeting.diarize import Diarizer
 from whisper_ditado.meeting.engines import DiarizerRouter
-from whisper_ditado.meeting.local_diarize import LocalDiarizer, terminate_children
+from whisper_ditado.meeting.local_diarize import LocalDiarizer
 from whisper_ditado.meeting.session import MeetingManager
 from whisper_ditado.priority import DictationBusy
 from whisper_ditado.settings import Settings
@@ -164,13 +166,6 @@ async def serve(args: argparse.Namespace) -> int:
     bus = EventBus()
 
     service = None
-    if not args.no_dictation:
-        opts, vocab = dictation.transcriber_options(settings), dictation.build_vocabulary(settings)
-        transcriber = await loop.run_in_executor(None, dictation.make_transcriber, opts, vocab)
-    if shutdown.is_set():  # SIGTERM durante o carregamento do modelo
-        store.close()
-        return 0
-
     claude = ClaudeCli(settings.get("claude_bin"), settings.get("claude_model"),
                        effort=settings.get("claude_effort"))
 
@@ -201,11 +196,10 @@ async def serve(args: argparse.Namespace) -> int:
                               gpu_gate=gate, on_ready=jobs.on_ready)
     samples = DictationSamples(store)
     if not args.no_dictation:
+        transcriber = DictationProcess(dictation.transcriber_options(settings), dictation.build_vocabulary(settings))
         service = dictation.DictationService(settings, transcriber, bus, on_span=meetings.register_dictation_span,
                                              dictation_busy=busy, samples=samples,
                                              on_print=meetings.capture_print)
-        # O serviço é o dono do modelo: a coroutine não deve reter a primeira instância
-        # depois que o usuário escolher outro Whisper nas configurações.
         del transcriber
 
     store.recover_interrupted()  # criações/levantamentos que o último desligamento deixou no meio

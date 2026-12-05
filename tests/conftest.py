@@ -46,9 +46,9 @@ _whisper_violations: list[str] = []
 
 
 def _install_whisper_guard() -> None:
-    from whisper_ditado import transcriber
+    import faster_whisper
 
-    real = transcriber.WhisperModel
+    real = faster_whisper.WhisperModel
 
     def guarded(*args, **kwargs):
         if _GPU_TEST.is_set():
@@ -56,7 +56,7 @@ def _install_whisper_guard() -> None:
         _whisper_violations.append(threading.current_thread().name)
         raise AssertionError("teste sem a marca gpu tentou carregar o WhisperModel real")
 
-    transcriber.WhisperModel = guarded
+    faster_whisper.WhisperModel = guarded
 
 
 _GPU_TEST = threading.Event()

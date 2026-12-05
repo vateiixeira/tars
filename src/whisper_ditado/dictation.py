@@ -16,7 +16,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, is_dataclass
 from datetime import datetime
 
@@ -25,8 +25,9 @@ import numpy as np
 from evdev import ecodes
 
 from whisper_ditado.audio.capture import build_command
-from whisper_ditado.events import EventBus
+from whisper_ditado.dictation_process import DictationProcess
 from whisper_ditado.dictation_samples import DictationSamples
+from whisper_ditado.events import EventBus
 from whisper_ditado.feedback import play_start_sound
 from whisper_ditado.hotkey import Action, HotkeyState, parse_hotkey
 from whisper_ditado.paste import log_clipboard_session, paste
@@ -38,6 +39,7 @@ from whisper_ditado.vocab import Vocabulary
 log = logging.getLogger("ditado")
 
 SCAN_INTERVAL_SEC = 3
+DICTATION_MODEL_IDLE_SEC = 300
 
 
 def transcriber_options(settings: Settings) -> TranscriberOptions:
@@ -137,14 +139,14 @@ class DictationService:
     def __init__(
         self,
         settings: Settings,
-        transcriber: Transcriber,
+        transcriber: DictationProcess,
         bus: EventBus,
         *,
         on_span: Callable[[float, float], None] | None = None,
         recorder_factory: Callable[[], Recorder] | None = None,
         output_recorder_factory: Callable[[], Recorder] | None = None,
         paste_fn: Callable[[str, str, str], None] = paste,
-        transcriber_factory: Callable[[TranscriberOptions, Vocabulary], Transcriber] = make_transcriber,
+        transcriber_factory: Callable[[TranscriberOptions, Vocabulary], DictationProcess] = DictationProcess,
         list_devices: Callable[[], list[str]] = evdev.list_devices,
         open_device: Callable[[str], evdev.InputDevice] = evdev.InputDevice,
         dictation_busy: DictationBusy | None = None,
@@ -189,6 +191,8 @@ class DictationService:
         self._rec_created_at: str | None = None
         self._collect_current = False
 
+        self._warmup: tuple[DictationProcess, Future[None]] | None = None
+        self._last_activity = time.monotonic()
         self._reload_lock = threading.Lock()
         self._wanted_opts = getattr(transcriber, "opts", None)
         self._reloading = False
@@ -287,6 +291,10 @@ class DictationService:
             self._wanted_opts = wanted
             if self._reloading:
                 return
+            if not self.transcriber.running and not self.busy.busy:
+                # Em repouso só atualiza as opções para o próximo atalho.
+                self.transcriber = self._transcriber_factory(wanted, self.transcriber.vocab)
+                return
             self._reloading = True
         threading.Thread(target=self._reload_loop, name="transcriber-reload", daemon=True).start()
 
@@ -300,6 +308,7 @@ class DictationService:
             try:
                 log.info("Carregando novo modelo do ditado: %s (%s)", wanted.model, wanted.compute_type)
                 new = self._transcriber_factory(wanted, self.transcriber.vocab)
+                new.prepare()
             except Exception:
                 log.exception("Falha ao carregar o novo modelo; o ditado segue com o anterior")
                 with self._reload_lock:
@@ -308,10 +317,13 @@ class DictationService:
                     self._reloading = False
                 return
             with self._reload_lock:
-                if self.stopping:  # desligando: não troca (o processo está saindo)
+                if self.stopping:
+                    new.close()
                     self._reloading = False
                     return
-                self.transcriber = new
+                old, self.transcriber = self.transcriber, new
+                # Se o worker está usando o anterior, espera essa colagem terminar.
+                self.worker.submit(old.close)
             log.info("Modelo do ditado trocado")
 
     # --- ciclo de vida ----------------------------------------------------
@@ -325,7 +337,8 @@ class DictationService:
         try:
             await self._stop.wait()
         finally:
-            self.stopping = True
+            with self._reload_lock:
+                self.stopping = True
             self.keys_released.set()  # libera o worker se estiver esperando para colar
             scanner.cancel()
             self._cancel_recording("encerrando")
@@ -341,10 +354,24 @@ class DictationService:
     async def _scan_forever(self) -> None:
         while True:
             try:
+                self._release_idle_model()
                 self._scan()
             except Exception:
-                log.exception("Falha ao procurar teclados")
+                log.exception("Falha na manutenção do ditado")
             await asyncio.sleep(SCAN_INTERVAL_SEC)
+
+    def _release_idle_model(self) -> None:
+        # Chamado no loop dos atalhos. O contador inclui gravações, fila e colagens.
+        if self.busy.busy or time.monotonic() - self._last_activity < DICTATION_MODEL_IDLE_SEC:
+            return
+        with self._reload_lock:
+            if self.transcriber.running and not self._reloading:
+                self.transcriber.close()
+                log.info("Processo do Whisper do ditado encerrado por inatividade")
+
+    def _end_activity(self) -> None:
+        self._last_activity = time.monotonic()
+        self.busy.leave()
 
     def _scan(self) -> None:
         paths = self._list_devices()
@@ -493,6 +520,10 @@ class DictationService:
         self.max_timer = self.loop.call_later(self.cfg.max_sec, self._finish)
         self._set_active(True)
         play_start_sound(source)
+        with self._reload_lock:
+            transcriber = self.transcriber
+            if not transcriber.running:
+                self._warmup = (transcriber, self.worker.submit(transcriber.prepare))
         if source == "mic":
             log.info("Gravando mic (%s)...", getattr(self.recorder, "target", None) or "padrão do sistema")
         else:
@@ -500,6 +531,7 @@ class DictationService:
 
     def _take_audio(self) -> tuple[np.ndarray, float, float]:
         rec, self.recorder = self.recorder, None
+        self._warmup = None
         if self.max_timer is not None:
             self.max_timer.cancel()
             self.max_timer = None
@@ -516,7 +548,7 @@ class DictationService:
         try:
             self._take_audio()
         finally:
-            self.busy.leave()
+            self._end_activity()
         log.info("Gravação descartada (%s)", reason)
 
     def _finish(self) -> None:
@@ -528,6 +560,7 @@ class DictationService:
         # Exatamente um `busy.leave()`: aqui, salvo quando a tarefa foi entregue ao worker (aí o
         # callback dela libera). Um contador vazado faria a GPU das reuniões esperar o prazo
         # inteiro do portão em toda tarefa.
+        warmup = self._warmup
         delivered = False
         try:
             audio, started, ended = self._take_audio()
@@ -542,7 +575,7 @@ class DictationService:
                     log.exception("Falha no callback de trecho ditado")
             try:
                 job = self.worker.submit(
-                    self._transcribe_and_paste, audio,
+                    self._transcribe_and_paste, audio, warmup=warmup,
                     evaluation_enabled=self._collect_current and self.cfg.evaluation_enabled,
                     created_at=self._rec_created_at,
                 )
@@ -551,9 +584,9 @@ class DictationService:
             delivered = True
         finally:
             if not delivered:
-                self.busy.leave()
+                self._end_activity()
         # Também quando a tarefa é cancelada na fila (desligamento): a contagem não fica presa.
-        job.add_done_callback(lambda _: self.busy.leave())
+        job.add_done_callback(lambda _: self._end_activity())
 
     # --- transcrição e colagem (thread do worker) -------------------------
 
@@ -569,13 +602,16 @@ class DictationService:
                 return
 
     def _transcribe_and_paste(self, audio: np.ndarray, *, evaluation_enabled: bool | None = None,
-                              created_at: str | None = None) -> None:
+                              created_at: str | None = None,
+                              warmup: tuple[DictationProcess, Future[None]] | None = None) -> None:
         started = time.perf_counter()
         transcriber = self.transcriber
         collect = self.cfg.evaluation_enabled if evaluation_enabled is None else evaluation_enabled
         text, pasted, error = "", False, None
         raw_transcript = None
         try:
+            if warmup is not None and warmup[0] is transcriber:
+                warmup[1].result()
             transcribe_result = getattr(transcriber, "transcribe_text_result", None)
             if collect and callable(transcribe_result):
                 result = transcribe_result(audio)

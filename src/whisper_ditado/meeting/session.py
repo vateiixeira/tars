@@ -809,7 +809,7 @@ class MeetingManager:
         except Exception:
             log.exception("Falha ao descarregar o modelo de separação de vozes")
         release_unused_memory()
-        log.info("Modelos de reunião descarregados; o ditado continua pronto")
+        log.info("Modelos de reunião descarregados")
         return True
 
     def _get_transcriber(self):

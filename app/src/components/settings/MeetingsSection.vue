@@ -159,7 +159,7 @@ async function removeToken(): Promise<void> {
       <SettingField
         label="Liberar memória dos modelos de reunião"
         for="meet-model-idle"
-        hint="Libera o Whisper das reuniões e o separador de vozes após o prazo sem gravação ou processamento. O ditado continua pronto. Na próxima reunião, a gravação começa imediatamente e os modelos são recarregados quando necessários."
+        hint="Libera o Whisper das reuniões e o separador de vozes após o prazo sem gravação ou processamento. O prazo do ditado é independente. Na próxima reunião, a gravação começa imediatamente e os modelos são recarregados quando necessários."
         :error="form.errors.meeting_model_idle_sec"
       >
         <select id="meet-model-idle" class="s-select" :value="idleSeconds" :disabled="form.saving.meeting_model_idle_sec" @change="saveIdleTime">

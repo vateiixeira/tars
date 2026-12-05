@@ -1,14 +1,19 @@
 """Transcrição com faster-whisper: texto corrido (ditado) e palavras com tempo (reuniões)."""
 
+from __future__ import annotations
+
 import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
-from faster_whisper import WhisperModel
 
 from whisper_ditado.vocab import Vocabulary, has_loop
+
+if TYPE_CHECKING:
+    from faster_whisper import WhisperModel
 
 log = logging.getLogger("ditado")
 
@@ -67,6 +72,8 @@ class Transcriber:
         self._warmup()
 
     def _load(self, local_files_only: bool) -> WhisperModel:
+        from faster_whisper import WhisperModel
+
         return WhisperModel(
             self.opts.model,
             device="cuda",
